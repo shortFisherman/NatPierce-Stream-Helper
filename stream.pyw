@@ -1,3 +1,14 @@
+import sys, os, time
+def record(message):
+ with open(os.path.join(os.path.dirname(__file__),'startup.log'),'a',encoding='utf8') as log:
+  print(time.strftime('%Y-%m-%d %H:%M:%S'), os.getpid(), message,file=log)
+def report(tp,ex,tb):
+ import traceback,ctypes
+ msg=''.join(traceback.format_exception(tp,ex,tb))
+ record(msg)
+ ctypes.windll.user32.MessageBoxW(None,str(ex)[:350],'皎月连串流助手启动失败',16)
+sys.excepthook=report
+record('start')
 import os, time, json, http.client, ipaddress, ctypes, threading, sys
 from pathlib import Path
 import psutil, yaml, tkinter as tk
@@ -98,11 +109,39 @@ def run():
  else:status='已停止'
 if __name__=='__main__':
  u=ctypes.windll.user32
- mutex=ctypes.windll.kernel32.CreateMutexW(None,False,'Local\\CouperNatpierceHelper')
- if ctypes.windll.kernel32.GetLastError()==183:
+ # A closing instance keeps the mutex while it restores the network settings.
+ # Wait for it to finish instead of sending focus to a disappearing window.
+ from ctypes import wintypes as w
+ k=ctypes.WinDLL('kernel32',use_last_error=True)
+ k.CreateMutexW.argtypes=[w.LPVOID,w.BOOL,w.LPCWSTR]
+ k.CreateMutexW.restype=w.HANDLE
+ k.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD]
+ u.FindWindowW.argtypes=[w.LPCWSTR,w.LPCWSTR]
+ u.FindWindowW.restype=w.HWND
+ u.ShowWindow.argtypes=[w.HWND,ctypes.c_int]
+ u.SetForegroundWindow.argtypes=[w.HWND]
+ mutex=k.CreateMutexW(None,True,'Local\\CouperNatpierceHelper')
+ if not mutex:
+  u.MessageBoxW(None,'无法创建启动锁，请稍后再试。',title,16)
+  sys.exit(1)
+ if ctypes.get_last_error()==183:
+  # The first release used an unowned mutex. Reuse its window too.
   h=u.FindWindowW(None,title)
-  if h:u.ShowWindow(h,9);u.SetForegroundWindow(h)
-  sys.exit()
+  if h:
+   u.ShowWindow(h,9)
+   u.SetForegroundWindow(h)
+   sys.exit()
+  for _ in range(80):
+   result=k.WaitForSingleObject(mutex,100)
+   if result in (0,128):break
+   h=u.FindWindowW(None,title)
+   if h:
+    u.ShowWindow(h,9)
+    u.SetForegroundWindow(h)
+    sys.exit()
+  else:
+   u.MessageBoxW(None,'上一个助手仍在启动或清理路由，请稍后重试。',title,48)
+   sys.exit(1)
  ctypes.windll.shcore.SetProcessDpiAwareness(1)
  app=tk.Tk();app.title(title);app.resizable(False,False)
  box=ttk.Frame(app,padding=24);box.pack()
@@ -110,17 +149,23 @@ if __name__=='__main__':
  line=ttk.Label(box,width=48,font=('Microsoft YaHei UI',10));line.pack(anchor='w',pady=15)
  ttk.Label(box,text='串流时请保持助手运行，可最小化。\n如首次连接超时，请等几秒再连一次。\n关闭助手会撤销临时路由，可能中断串流。').pack(anchor='w')
  def stop():
+  app.title(title+' - 正在退出')
   event.set();line.configure(text='正在清理临时路由…')
  ttk.Button(box,text='停止并退出',command=stop).pack(anchor='e',pady=(15,0))
  app.protocol('WM_DELETE_WINDOW',stop)
  worker=threading.Thread(target=run,daemon=True);worker.start()
  def tick():
   if not worker.is_alive() and status=='已停止':app.destroy();return
-  if not worker.is_alive():app.protocol('WM_DELETE_WINDOW',app.destroy)
+  if not worker.is_alive():app.title(title);app.protocol('WM_DELETE_WINDOW',app.destroy)
   if not event.is_set() or not worker.is_alive():line.configure(text=status)
   app.after(500,tick)
  tick()
  if '--min' in sys.argv:app.iconify()
+ record('window '+app.state())
+ app.after(150,lambda: (app.lift(),app.focus_force()) if '--min' not in sys.argv else None)
  app.mainloop()
+ record('closed')
+
+
 
 
